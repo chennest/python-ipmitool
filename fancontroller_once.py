@@ -92,7 +92,7 @@ def main():
     windows_ipmi_tool_path = data['windows_ipmi_tool_path']
     interval = data.get('interval', 60)  # 单次模式不使用 interval，但保留参数兼容性
     alert_config = data.get('alert', {})  # 获取告警配置
-    prometheus_config = data.get('prometheus', {})  # Prometheus 数据源配置
+    exporter_config = data.get('exporters', {})  # Exporter 直连数据源配置
 
     for server in servers:
         controller_class = CONTROLLER_TYPES.get(server['type'])
@@ -110,7 +110,7 @@ def main():
             logger=logger,
             auto=False,  # 单次模式不需要 auto 参数
             alert_config=alert_config,
-            prometheus_config=prometheus_config,
+            exporter_config=exporter_config,
         )
         # 执行一次风扇控制
         fan_controller.run_once()

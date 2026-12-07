@@ -43,7 +43,7 @@ export const api = {
       method: 'POST',
     }),
 
-  /** 历史趋势：后端代理 Prometheus query_range，一次拿回全部曲线 */
+  /** 历史趋势：从后端本地 SQLite 采样记录一次拿回全部曲线 */
   history: (minutes = 30) =>
     request<HistoryResponse>(`/api/history?minutes=${minutes}`),
 

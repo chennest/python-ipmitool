@@ -72,7 +72,7 @@ if [ "$STATIC_ONLY" -eq 1 ]; then
 else
   # ⚠️ --exclude='app/data' 是在保命：那是 SQLite 权威数据源，被覆盖等于丢失全部配置
   # ⚠️ --exclude='app/config.yaml'：仓库里的是模板（示例地址），覆盖会毁掉现场配好的
-  #    prometheus_url 等本机值。首次部署请手动传一次完整 config.yaml 再改。
+  #    exporter 地址等本机值。首次部署请手动传一次完整 config.yaml 再改。
   tar czf "$PKG" \
       --exclude='__pycache__' --exclude='*.pyc' --exclude='app/data' \
       --exclude='app/config.yaml' \

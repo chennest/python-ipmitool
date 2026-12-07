@@ -102,7 +102,7 @@ def main():
     windows_ipmi_tool_path = data['windows_ipmi_tool_path']
     interval = data['interval']
     alert_config = data.get('alert', {})  # 获取告警配置
-    prometheus_config = data.get('prometheus', {})  # Prometheus 数据源配置
+    exporter_config = data.get('exporters', {})  # Exporter 直连数据源配置
     threads = []
 
     for server in servers:
@@ -121,7 +121,7 @@ def main():
             logger=logger,
             auto=True,  # 循环模式
             alert_config=alert_config,
-            prometheus_config=prometheus_config,
+            exporter_config=exporter_config,
         )
         thread = threading.Thread(target=fan_controller.start_fan_control, name=f"Thread-{server['ip']}")
         thread.start()

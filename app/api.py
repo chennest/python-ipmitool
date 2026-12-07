@@ -7,12 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any, Literal
 
 from fastapi import (
@@ -80,41 +75,6 @@ def _controller(request: Request) -> FanController:
     if controller is None:  # pragma: no cover - 正常启动流程不会走到
         raise HTTPException(status_code=503, detail="控制器尚未初始化")
     return controller
-
-
-def _query_range(
-    base_url: str, promql: str, start: float, end: float, step: float
-) -> list[dict[str, Any]]:
-    """执行一次 Prometheus ``query_range``（阻塞调用，外层丢线程池）。
-
-    只返回 ``[{"metric": {...}, "points": [[ms, value], ...]}]``，
-    时间戳统一换算成**毫秒** —— ECharts 的 time 轴要毫秒。
-    """
-    params = urllib.parse.urlencode(
-        {
-            "query": promql,
-            "start": f"{start:.3f}",
-            "end": f"{end:.3f}",
-            "step": f"{int(step)}",
-        }
-    )
-    url = f"{base_url.rstrip('/')}/api/v1/query_range?{params}"
-
-    with urllib.request.urlopen(url, timeout=15) as response:
-        payload = json.loads(response.read().decode("utf-8", errors="replace"))
-
-    if payload.get("status") != "success":
-        raise RuntimeError(str(payload.get("error", "query_range 返回失败")))
-
-    series: list[dict[str, Any]] = []
-    for item in payload.get("data", {}).get("result", []):
-        points = [
-            [int(float(ts) * 1000), float(val)]
-            for ts, val in item.get("values", [])
-        ]
-        if points:
-            series.append({"metric": item.get("metric", {}), "points": points})
-    return series
 
 
 # ------------------------------------------------------------------ 查询
@@ -304,105 +264,31 @@ async def patch_settings(
     return {"ok": True, "settings": controller.export_settings()}
 
 
-@router.get("/history", summary="历史趋势（代理 Prometheus query_range）")
+@router.get("/history", summary="历史趋势（本地 SQLite 采样记录）")
 async def history(
     request: Request,
     minutes: int = Query(default=30, ge=5, le=1440, description="回溯时长（分钟）"),
 ) -> dict[str, Any]:
     """历史曲线。
 
-    **为什么由后端代理而不是前端直连 Prometheus**：避免跨域，也别把
-    Prometheus 地址（以及它背后的整个监控栈）暴露到浏览器里。
-
-    为什么历史要单独走 Prometheus：控制器只持有「此刻」的快照，历史时序
-    是 Prometheus 的主场。注意 Prometheus 是 30s 一次 scrape，所以曲线在
-    短时间内是阶梯状的 —— 这是数据源特性，不是画错了。
-
-    未配置 ``sources.prometheus_url`` 时返回空序列（前端会提示），
-    不算错误 —— 历史图是可选的。
+    直接从本地 SQLite 读取控制回路直连 exporter 采集到的历史样本，
+    完全不依赖外部 Prometheus 服务。
     """
-    config = request.app.state.config
-    src = config.sources
-
-    if not src.prometheus_url:
+    store = getattr(request.app.state, "store", None)
+    if store is None:
         return {
             "minutes": minutes,
             "series": [],
-            "note": "未配置 sources.prometheus_url，历史趋势不可用（实时数据不受影响）",
+            "note": "持久化存储未初始化，暂无历史趋势数据",
         }
 
-    end = time.time()
-    start = end - minutes * 60
-    # step 不小于 30s（= Prometheus 的 scrape_interval），
-    # 再小只会在区间里拿到重复样本
-    step = max(30.0, minutes * 60 / 400)
-
-    targets: list[tuple[str, str, str, str]] = []
-    if src.prometheus_gpu_instance:
-        targets.append(
-            (
-                f'DCGM_FI_DEV_GPU_TEMP{{instance="{src.prometheus_gpu_instance}"}}',
-                "gpu_temp",
-                "°C",
-                "left",
-            )
-        )
-    if src.prometheus_fan_instance:
-        targets.append(
-            (
-                f'ipmi_fan_speed_rpm{{instance="{src.prometheus_fan_instance}"}}',
-                "fan_rpm",
-                "RPM",
-                "right",
-            )
-        )
-    # CPU 温度 = **CPU 核温度 Tctl**，走 node_exporter —— 与「CPU 温度统一走
-    # node_exporter」的决定一致。
-    # ⚠️ 不用 BMC 的 `ipmi_temperature_celsius{name="CPU Temp"}` —— 那是主板
-    # 传感器读数，语义上是「CPU 插槽附近的环境温度」，不是 CPU 核温度。
-    # k10temp 在 hwmon 里的 chip 名是 PCI 路径形式（pci0000:00_0000:00:18_3），
-    # 所以必须靠 node_hwmon_sensor_label 做语义过滤，别硬编码 chip 名。
-    if src.prometheus_node_instance:
-        targets.append(
-            (
-                "node_hwmon_temp_celsius * on(chip, sensor) group_left(label) "
-                'node_hwmon_sensor_label{label="Tctl", '
-                f'instance="{src.prometheus_node_instance}"}}',
-                "cpu_temp",
-                "°C",
-                "left",
-            )
-        )
-
-    series: list[dict[str, Any]] = []
-    for promql, kind, unit, axis in targets:
-        try:
-            result = await asyncio.to_thread(
-                _query_range, src.prometheus_url, promql, start, end, step
-            )
-        except (urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
-            logger.warning("查询历史失败（%s）: %s", kind, exc)
-            continue
-
-        for item in result:
-            metric = item["metric"]
-            if kind == "gpu_temp":
-                uuid = str(metric.get("UUID", ""))
-                label = f"GPU{metric.get('gpu', '?')} {uuid[4:12] or '?'}"
-            elif kind == "cpu_temp":
-                label = "CPU 温度"
-            else:
-                label = str(metric.get("name", "?"))
-            series.append(
-                {
-                    "key": f"{kind}_{label}",
-                    "label": label,
-                    "unit": unit,
-                    "axis": axis,
-                    "points": item["points"],
-                }
-            )
-
+    series = await asyncio.to_thread(store.query_metrics, minutes)
+    if not series:
+        return {
+            "minutes": minutes,
+            "series": [],
+            "note": "暂无历史数据（控制回路采集后自动记录）",
+        }
     return {"minutes": minutes, "series": series}
 
 

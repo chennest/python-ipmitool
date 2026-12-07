@@ -798,5 +798,245 @@ class TestSourceAssignments(unittest.TestCase):
         self.assertEqual(updates["FRNT_FAN1"], 40)  # 65°C 低于 75 折点 → 第一档
 
 
+class TestLocalHistoryStore(unittest.TestCase):
+    """本地 SQLite 历史趋势存储与 7 天清理（取代 Prometheus query_range）。"""
+
+    def _make_store(self):
+        import tempfile
+        from pathlib import Path
+        from app.store import Store
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Store(Path(tmp.name) / "test.db")
+
+    def test_record_and_query_metrics(self) -> None:
+        import time
+
+        store = self._make_store()
+        now = time.time()
+        store.record_metrics(
+            [
+                ("gpu_temp_GPU-aaa", "GPU0 aaa", "°C", "left", 52.0),
+                ("cpu_temp_tctl", "CPU 温度", "°C", "left", 44.5),
+                ("fan_rpm_FRNT_FAN1", "FRNT_FAN1", "RPM", "right", 3000.0),
+            ],
+            ts=now - 60,
+        )
+        store.record_metrics(
+            [
+                ("gpu_temp_GPU-aaa", "GPU0 aaa", "°C", "left", 58.0),
+                ("fan_rpm_FRNT_FAN1", "FRNT_FAN1", "RPM", "right", 3600.0),
+            ],
+            ts=now - 10,
+        )
+
+        series = store.query_metrics(minutes=30)
+        by_key = {s["key"]: s for s in series}
+        self.assertIn("gpu_temp_GPU-aaa", by_key)
+        self.assertIn("cpu_temp_tctl", by_key)
+        self.assertIn("fan_rpm_FRNT_FAN1", by_key)
+        self.assertEqual(len(by_key["gpu_temp_GPU-aaa"]["points"]), 2)
+        self.assertEqual(by_key["gpu_temp_GPU-aaa"]["points"][0][1], 52.0)
+        self.assertEqual(by_key["gpu_temp_GPU-aaa"]["points"][1][1], 58.0)
+        self.assertEqual(by_key["fan_rpm_FRNT_FAN1"]["axis"], "right")
+
+    def test_downsample_caps_point_count(self) -> None:
+        import time
+
+        store = self._make_store()
+        now = time.time()
+        for i in range(100):
+            store.record_metrics(
+                [("gpu_temp_0", "GPU0", "°C", "left", float(40 + i % 10))],
+                ts=now - (100 - i),
+            )
+        series = store.query_metrics(minutes=30, max_points=20)
+        self.assertEqual(len(series), 1)
+        self.assertLessEqual(len(series[0]["points"]), 20)
+
+    def test_prune_metrics_respects_7_day_retention(self) -> None:
+        import time
+
+        store = self._make_store()
+        now = time.time()
+        # 8 天前的老数据应被清理；3 天前的数据应保留
+        store.record_metrics(
+            [("gpu_temp_0", "GPU0", "°C", "left", 40.0)],
+            ts=now - 8 * 86400,
+        )
+        store.record_metrics(
+            [("gpu_temp_0", "GPU0", "°C", "left", 55.0)],
+            ts=now - 3 * 86400,
+        )
+        deleted = store.prune_metrics()  # 默认 7 天
+        self.assertEqual(deleted, 1)
+        series = store.query_metrics(minutes=5 * 1440)
+        self.assertEqual(len(series), 1)
+        self.assertEqual(len(series[0]["points"]), 1)
+        self.assertEqual(series[0]["points"][0][1], 55.0)
+
+    def test_controller_tick_records_history(self) -> None:
+        from app.config import AppConfig
+        from app.controller import FanController
+        from app.curve import build_curve_from_config
+        from app.ipmi import IPMIClient
+        from app.safety import SafetyGuard
+        from app.sensors import (
+            CPUCoreTemperature,
+            FanReading,
+            GPUMetric,
+        )
+
+        store = self._make_store()
+        cfg = AppConfig()
+        ipmi = IPMIClient(dry_run=True)
+        guard = SafetyGuard(ipmi)
+        curve = build_curve_from_config(cfg.curve.points)
+
+        class _FakeGPU:
+            last_source = "dcgm"
+
+            def read(self):
+                return [GPUMetric(uuid="GPU-11112222-xxxx", index=0, temperature=61.0)]
+
+        class _FakeFan:
+            last_source = "ipmi_exporter"
+
+            def read(self):
+                return {"FRNT_FAN1": FanReading(slot="FRNT_FAN1", rpm=2800.0)}
+
+        class _FakeCPU:
+            last_source = "node_exporter"
+
+            def read(self):
+                return [CPUCoreTemperature(label="Tctl", celsius=48.0)]
+
+        controller = FanController(
+            cfg,
+            ipmi,
+            guard,
+            _FakeGPU(),  # type: ignore[arg-type]
+            _FakeFan(),  # type: ignore[arg-type]
+            curve,
+            cpu_reader=_FakeCPU(),  # type: ignore[arg-type]
+            store=store,
+        )
+        controller.tick()
+
+        series = store.query_metrics(minutes=5)
+        keys = {s["key"] for s in series}
+        self.assertIn("gpu_temp_GPU-11112222-xxxx", keys)
+        self.assertIn("cpu_temp_tctl", keys)
+        self.assertIn("fan_rpm_FRNT_FAN1", keys)
+
+    def test_config_ignores_legacy_prometheus_fields(self) -> None:
+        """旧现场 config.yaml 里若还残留 prometheus_* 字段，加载时应优雅忽略不报错。"""
+        from app.config import AppConfig
+
+        cfg = AppConfig.model_validate(
+            {
+                "sources": {
+                    "dcgm_endpoint": "http://127.0.0.1:9400/metrics",
+                    "ipmi_exporter_endpoint": "http://127.0.0.1:9290/metrics",
+                    "prometheus_url": "http://192.0.2.20:30091",
+                    "prometheus_gpu_instance": "192.0.2.10:9400",
+                }
+            }
+        )
+        self.assertEqual(cfg.sources.dcgm_endpoint, "http://127.0.0.1:9400/metrics")
+        self.assertFalse(hasattr(cfg.sources, "prometheus_url"))
+
+
+class TestDirectExporterClient(unittest.TestCase):
+    """旧版脚本直连 exporter 客户端（utils/exporter_client.py）单元测试。"""
+
+    def test_normalize_metrics_url(self) -> None:
+        from utils.exporter_client import normalize_metrics_url
+
+        self.assertEqual(
+            normalize_metrics_url("http://127.0.0.1:9290/metrics"),
+            "http://127.0.0.1:9290/metrics",
+        )
+        self.assertEqual(
+            normalize_metrics_url("http://127.0.0.1:9290"),
+            "http://127.0.0.1:9290/metrics",
+        )
+        self.assertEqual(
+            normalize_metrics_url("192.0.2.10:9400"),
+            "http://192.0.2.10:9400/metrics",
+        )
+
+    def test_parse_fan_gpu_and_cpu_metrics(self) -> None:
+        from unittest.mock import patch
+        from utils.exporter_client import ExporterClient, parse_metrics
+
+        ipmi_text = (
+            "# TYPE ipmi_fan_speed_rpm gauge\n"
+            'ipmi_fan_speed_rpm{id="98",name="FRNT_FAN1"} 3000\n'
+            'ipmi_fan_speed_rpm{id="99",name="REAR_FAN2"} 2900\n'
+        )
+        dcgm_text = (
+            'DCGM_FI_DEV_GPU_TEMP{gpu="0",UUID="GPU-aaa"} 62\n'
+            'DCGM_FI_DEV_GPU_TEMP{gpu="1",UUID="GPU-bbb"} 58\n'
+        )
+        node_text = (
+            'node_hwmon_sensor_label{chip="pci0000:00_0000:00:18_3",label="Tctl",sensor="temp1"} 1\n'
+            'node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp1"} 49.5\n'
+            'node_hwmon_temp_celsius{chip="nvme0",sensor="temp1"} 36.0\n'
+        )
+
+        client = ExporterClient(timeout=3)
+        with patch.object(client, "fetch", return_value=parse_metrics(ipmi_text)):
+            self.assertEqual(
+                client.get_fan_speeds_by_name("http://127.0.0.1:9290/metrics"),
+                {"FRNT_FAN1": 3000.0, "REAR_FAN2": 2900.0},
+            )
+        with patch.object(client, "fetch", return_value=parse_metrics(dcgm_text)):
+            self.assertEqual(
+                client.get_gpu_temperatures("http://127.0.0.1:9400/metrics"),
+                [62.0, 58.0],
+            )
+        with patch.object(client, "fetch", return_value=parse_metrics(node_text)):
+            self.assertEqual(
+                client.get_cpu_temperatures("http://127.0.0.1:9100/metrics"),
+                [49.5],
+            )
+
+    def test_epycd8_reads_two_exporters_directly(self) -> None:
+        import logging
+        from unittest.mock import patch
+        from fanController.epycd8_controller import Epycd8FanController
+
+        server_cfg = {
+            "type": "epycd8",
+            "ip": "local",
+            "user": "-",
+            "password": "-",
+            "exporters": {
+                "fan_url": "http://127.0.0.1:9290/metrics",
+                "gpu_url": "http://127.0.0.1:9400/metrics",
+            },
+            "temperature_ranges": [],
+        }
+        ctrl = Epycd8FanController(
+            servers=server_cfg,
+            interval=60,
+            windows_ipmi_tool_path="ipmitool",
+            logger=logging.getLogger("test-epycd8"),
+            exporter_config={"timeout": 5},
+        )
+        with patch.object(
+            ctrl.exporter_client, "get_gpu_temperatures", return_value=[63.0, 59.0]
+        ) as mock_gpu, patch.object(
+            ctrl.exporter_client, "get_fan_speeds", return_value=[3000.0, 2900.0]
+        ) as mock_fan:
+            self.assertEqual(ctrl.get_cpu_temperature(), [63.0, 59.0])
+            self.assertEqual(ctrl.get_fan_rotational_speed(), [3000.0, 2900.0])
+            mock_gpu.assert_called_once_with("http://127.0.0.1:9400/metrics")
+            mock_fan.assert_called_once_with("http://127.0.0.1:9290/metrics")
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

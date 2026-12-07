@@ -62,7 +62,7 @@ FastAPI 挂 `StaticFiles` 一起发出去。所以：
 3. dcgm-exporter 不可用时控制台自动降级 `nvidia-smi` 兜底，但只有 GPU 温度，指标口径缩水
 
 端口不是死的：默认端口只是约定，改了端口就把 `app/config.yaml` 里对应的
-`*_endpoint`（实时读数）和 `prometheus_*_instance`（历史趋势）一起改掉。
+`*_endpoint` 改掉即可（历史趋势由本地 SQLite 自动记录 7 天，不依赖 Prometheus）。
 
 自检三连（各返回至少一行数据才算就位）：
 
@@ -124,7 +124,7 @@ agentsshcli upload <连接名> /tmp/gfc.tgz /root/gfc.tgz     # 这条路现在�
 # 4) 远端解压 + 清旧前端产物（⚠️ 见「坑 ③」）
 # 4) 远端解压 + 清旧前端产物（⚠️ 见「坑 ③」）
 #    已配置过的机器升级时排除 config.yaml —— 仓库里的版本是模板（示例地址），
-#    别把现场配好的 prometheus_url 等覆盖回示例值。首次部署才需要带上它。
+#    别把现场配好的 exporter 地址等覆盖回示例值。首次部署才需要带上它。
 agentsshcli exec <连接名> "tar xzf /root/gfc.tgz -C /opt/gpu-fan-console --exclude='app/config.yaml'"
 
 # 5) 重启 + 自检

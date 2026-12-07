@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     config = load_config()
     store = Store()
+    store.prune_metrics()
 
     ipmi = IPMIClient(
         binary=config.sources.ipmitool_binary,

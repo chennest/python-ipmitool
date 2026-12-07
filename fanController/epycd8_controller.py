@@ -1,7 +1,7 @@
 """ASRock Rack EPYCD8（永擎）风扇控制器。
 
-**与 Dell 系列的区别全在「写」这一侧** —— 读取（温度、转速）由基类统一
-从 Prometheus 取，与本类无关：
+**与 Dell 系列的区别全在「写」这一侧** —— 读取（温度、转速）直连各 exporter
+暴露的 ``/metrics`` 地址，不依赖 Prometheus：
 
 =================  ========================================  ==============================
 机型               设置风扇                                   恢复自动
@@ -34,14 +34,15 @@ EPYCD8             ``raw 0x3a 0x01 b1..b8``                   ``raw 0x3a 0x01 0x
     b8  FRNT_FAN4   （未接风扇）
 """
 
+from utils.exporter_client import ExporterError
 from .base_controller import IPMIFanController
 
 
 class Epycd8FanController(IPMIFanController):
     """ASRock Rack EPYCD8 风扇控制器。
 
-    只负责 EPYCD8 特有的「写」；「读」由基类提供（风扇转速走 Prometheus，
-    温度在本类重写为取 GPU 温度，原因见 :meth:`get_cpu_temperature`）。
+    只负责 EPYCD8 特有的「写」；「读」直连两个 exporter（风扇转速走 ipmi_exporter，
+    温度在本类重写为直连 dcgm-exporter 取 GPU 温度，原因见 :meth:`get_cpu_temperature`）。
     """
 
     #: 8 字节 payload 长度 —— 硬性要求，少一个字节整条命令会被静默忽略
@@ -85,7 +86,7 @@ class Epycd8FanController(IPMIFanController):
 
     # ------------------------------------------------------------ 读取（重写）
 
-    def _build_temperature_query(self):
+    def get_cpu_temperature(self):
         """覆盖基类：EPYCD8 要的是 **GPU 温度**，不是 CPU 温度。
 
         原因：BMC 里没有任何 GPU 温度传感器（实测温度项只有 MB / Card Side /
@@ -93,20 +94,32 @@ class Epycd8FanController(IPMIFanController):
         Tesla T10（原厂被动散热）的唯一散热手段。所以基类里「CPU 温度」这个
         字段名，在本机型上承载的其实是 GPU 温度。
 
-        数据源同样是 Prometheus —— DCGM exporter 已接入
-        （job 名自定义，如 ``dcgm-exporter``），指标 ``DCGM_FI_DEV_GPU_TEMP``。
+        数据源直连 ``dcgm-exporter``（指标 ``DCGM_FI_DEV_GPU_TEMP``），
+        不依赖 Prometheus。
 
         Returns:
-            str | None: PromQL；未配置 ``gpu_instance`` 时返回 ``None``。
+            list[float]: GPU 温度列表（°C）；取不到时返回空列表。
         """
-        instance = self.prometheus_config.get('gpu_instance')
-        if not instance:
+        url = self._pick_exporter_url('gpu_url')
+        if not url:
             self.logger.error(
-                f"服务器 {self.ip}: 未配置 prometheus.gpu_instance，无法定位 "
-                f"DCGM 数据（例: 192.0.2.10:9400）"
+                f"服务器 {self.ip}: 未配置 exporters.gpu_url，无法定位 "
+                f"dcgm-exporter（例: http://127.0.0.1:9400/metrics）"
             )
-            return None
-        return f'DCGM_FI_DEV_GPU_TEMP{{instance="{instance}"}}'
+            return []
+
+        try:
+            temperatures = self.exporter_client.get_gpu_temperatures(url)
+        except ExporterError as e:
+            self.logger.error(f"服务器 {self.ip}: 从 dcgm-exporter 获取 GPU 温度失败: {e}")
+            return []
+
+        if not temperatures:
+            self.logger.warning(
+                f"服务器 {self.ip}: dcgm-exporter ({url}) 中没有 GPU 温度数据 —— "
+                f"确认 dcgm-exporter 正在运行且地址配置正确"
+            )
+        return temperatures
 
     # ------------------------------------------------------------ 写入
 

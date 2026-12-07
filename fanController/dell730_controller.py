@@ -27,8 +27,8 @@ class Dell730FanController(IPMIFanController):
         set_speed_cmd = f"{base_cmd} raw 0x30 0x30 0x02 0x{fan_index:02x} 0x{hex_percentage}"
         self.ipmi_command(set_speed_cmd.strip())
 
-    # 注意：get_cpu_temperature() 与 get_fan_rotational_speed() 已于 2026-09-28
-    # 从本类**移除**，「读」这一层收归基类统一走 Prometheus：
+    # 注意：get_cpu_temperature() 与 get_fan_rotational_speed() 已收归基类，
+    # 统一直接请求各 exporter 暴露的 /metrics 端点（不依赖 Prometheus）：
     #   - 温度 ← node_hwmon_temp_celsius（node_exporter 的 hwmon collector）
     #   - 转速 ← ipmi_fan_speed_rpm（ipmi_exporter）
     # 原先这两个方法各自执行 `ipmitool sdr type Temperature / fan` 再正则解析，

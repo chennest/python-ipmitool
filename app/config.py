@@ -39,29 +39,18 @@ class ControlConfig(BaseModel):
 
 
 class SourcesConfig(BaseModel):
-    """数据源配置。"""
+    """数据源配置（直连各 exporter 的 `/metrics` 端点，不依赖 Prometheus）。"""
 
-    # --- 实时读数：直连本机 exporter 的 /metrics（最低延迟）---
+    # --- 实时读数：直连 exporter 的 /metrics（最低延迟，历史趋势由本地 SQLite 记录）---
     dcgm_endpoint: str | None = "http://127.0.0.1:9400/metrics"
     ipmi_exporter_endpoint: str | None = "http://127.0.0.1:9290/metrics"
-    #: node_exporter（需开 --collector.hwmon）—— 取 CPU 核心温度 Tctl/Tccd
+    #: 可选：node_exporter（需开 --collector.hwmon）—— 取 CPU 核心温度 Tctl/Tccd
     node_exporter_endpoint: str | None = "http://127.0.0.1:9100/metrics"
     ipmitool_binary: str = "ipmitool"
     ipmi_timeout: float = Field(default=10.0, gt=0)
     http_timeout: float = Field(default=5.0, gt=0)
     #: 远程 BMC（``lanplus``）。留空则走本地 in-band（推荐）
     ipmi_remote: dict[str, str] | None = None
-
-    # --- 历史趋势（可选）：只给 /api/history 用 ---
-    # 实时读数**不走**这里，因为 Prometheus 是 30s 快照（见 CLAUDE.md）。
-    # 但历史曲线恰恰是 Prometheus 的主场，所以单独配一套。
-    prometheus_url: str | None = None
-    #: GPU 温度在 Prometheus 里的 instance 标签，如 ``192.0.2.10:9400``
-    prometheus_gpu_instance: str | None = None
-    #: CPU 温度（node_exporter 的 hwmon / k10temp）的 instance 标签，如 ``192.0.2.10:9100``
-    prometheus_node_instance: str | None = None
-    #: 风扇转速的 instance 标签，如 ``192.0.2.10:9290``
-    prometheus_fan_instance: str | None = None
 
 
 class CurveConfig(BaseModel):

@@ -46,7 +46,7 @@ const rpmSeries = computed(() => data.value?.series.filter((s) => s.unit === 'RP
 
 const subtitle = computed(() => {
   if (data.value?.note) return data.value.note
-  return '数据来自 Prometheus，30s 粒度'
+  return '本地直连 exporter 采集记录'
 })
 
 watch(minutes, load)
@@ -54,8 +54,8 @@ watch(minutes, load)
 let timer: number | null = null
 onMounted(() => {
   void load()
-  // Prometheus 那边 30s 才 scrape 一次，前端 60s 拉一次足够，没必要更密
-  timer = window.setInterval(() => void load(), 60_000)
+  // 本地采集按控制周期持续落库，前端 30s 刷新一次趋势图
+  timer = window.setInterval(() => void load(), 30_000)
 })
 onBeforeUnmount(() => {
   if (timer !== null) clearInterval(timer)

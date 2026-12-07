@@ -52,7 +52,7 @@ const meta = computed(() => PAGE_META[page.value])
       </main>
 
       <footer class="pb-4 text-center text-[11px] text-zinc-400">
-        单机应用 · 观测走 exporter → Prometheus，调控走 ipmitool raw → BMC
+        单机应用 · 观测直连 exporter，调控走 ipmitool raw → BMC
       </footer>
     </div>
   </div>

@@ -20,10 +20,13 @@ control:
   max_consecutive_failures: 3
 
 sources:
-  # GPU 指标：优先走本地 DCGM 端点（与 Prometheus 观测侧口径一致）
+  # 直连各 exporter 的 /metrics 端点（不依赖 Prometheus；历史趋势由本地 SQLite 自动记录）
+  # GPU 指标：直连 dcgm-exporter（不可用时降级 nvidia-smi）
   dcgm_endpoint: "http://127.0.0.1:9400/metrics"
-  # 风扇转速：优先走本地 ipmi_exporter
+  # 风扇转速 & 板载温度：直连 ipmi_exporter（不可用时降级 ipmitool）
   ipmi_exporter_endpoint: "http://127.0.0.1:9290/metrics"
+  # 可选：CPU 核心温度（Tctl/Tccd），直连 node_exporter（不可用时降级 sensors；不用可设为 null）
+  node_exporter_endpoint: "http://127.0.0.1:9100/metrics"
   ipmitool_binary: "ipmitool"
   ipmi_timeout: 10
   http_timeout: 5
@@ -34,18 +37,6 @@ sources:
   #   host: "192.0.2.11"          # 示例地址（RFC 5737 文档段），按实际替换
   #   user: "your-bmc-user"
   #   password: "your-bmc-password"
-
-  # --- 历史趋势（可选，只给 /api/history 用）---
-  #
-  # 实时读数**不走**这里：Prometheus 是 30s 一次 scrape，拿到的永远是快照，
-  # 而上面两个 endpoint 是直连 exporter，读的才是当下值。
-  # 但历史曲线恰恰是 Prometheus 的主场，所以单独配一套。
-  # 不配的话界面上的趋势图会显示"暂无历史数据"，其余功能不受影响。
-  # ⚠️ 下面的地址全部是示例（RFC 5737 文档段），按你的实际环境替换。
-  prometheus_url: "http://192.0.2.20:30091"      # 示例：你的 Prometheus 地址
-  prometheus_gpu_instance: "192.0.2.10:9400"     # GPU 温度  ← DCGM exporter
-  prometheus_node_instance: "192.0.2.10:9100"    # CPU 温度  ← node_exporter
-  prometheus_fan_instance: "192.0.2.10:9290"     # 风扇转速  ← ipmi_exporter
 
 curve:
   # 滞回带（°C）：降温方向必须跌出这个带宽才降档，防止温度在阈值附近

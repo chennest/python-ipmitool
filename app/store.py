@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS settings (
     value       TEXT NOT NULL,
     updated_at  REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS metric_samples (
+    ts          REAL NOT NULL,
+    series_key  TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    unit        TEXT NOT NULL,
+    axis        TEXT NOT NULL,
+    value       REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_metric_samples_ts ON metric_samples(ts);
 """
 
 
@@ -252,3 +263,115 @@ class Store:
                 ],
             )
         logger.info("设置已持久化: %s", ", ".join(sorted(settings)))
+
+    # ------------------------------------------------------------ 本地历史趋势
+
+    def record_metrics(
+        self,
+        samples: list[tuple[str, str, str, str, float]],
+        ts: float | None = None,
+    ) -> None:
+        """写入一轮采集到的温度/转速样本（供 `/api/history` 使用，不依赖 Prometheus）。
+
+        Args:
+            samples: ``[(series_key, label, unit, axis, value), ...]``
+            ts: Unix 时间戳（秒），默认当前时间。
+
+        历史记录绝不能反过来影响主控制回路 —— 写库异常吞掉并记日志。
+        """
+        if not samples:
+            return
+        now = time.time() if ts is None else ts
+        try:
+            with self._conn() as conn:
+                conn.executemany(
+                    "INSERT INTO metric_samples (ts, series_key, label, unit, axis, value) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        (now, key, label, unit, axis, float(value))
+                        for key, label, unit, axis, value in samples
+                    ],
+                )
+        except sqlite3.Error:
+            logger.exception("写入历史指标失败（不影响主流程）")
+
+    def query_metrics(
+        self,
+        minutes: int = 30,
+        max_points: int = 400,
+    ) -> list[dict[str, Any]]:
+        """查询最近 ``minutes`` 分钟的历史曲线（返回格式与前端 HistorySeriesItem 一致）。"""
+        cutoff = time.time() - minutes * 60
+        try:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT ts, series_key, label, unit, axis, value "
+                    "FROM metric_samples WHERE ts >= ? ORDER BY ts ASC",
+                    (cutoff,),
+                ).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("读取历史指标失败: %s", exc)
+            return []
+
+        buckets: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            key = row["series_key"]
+            entry = buckets.get(key)
+            if entry is None:
+                entry = {
+                    "key": key,
+                    "label": row["label"],
+                    "unit": row["unit"],
+                    "axis": row["axis"],
+                    "points": [],
+                }
+                buckets[key] = entry
+            entry["points"].append([int(float(row["ts"]) * 1000), float(row["value"])])
+
+        series = list(buckets.values())
+        if max_points > 0:
+            for item in series:
+                pts = item["points"]
+                if len(pts) > max_points:
+                    item["points"] = _downsample_points(pts, max_points)
+
+        # 排序：温度在左轴排前、转速在右轴排后，同轴按标签排
+        series.sort(key=lambda s: (s["axis"] != "left", s["label"]))
+        return series
+
+    def prune_metrics(self, keep_days: float = 7.0) -> int:
+        """清理过期历史指标，防止 SQLite 无限增长（默认保留 7 天）。"""
+        cutoff = time.time() - keep_days * 86400
+        try:
+            with self._conn() as conn:
+                cursor = conn.execute(
+                    "DELETE FROM metric_samples WHERE ts < ?", (cutoff,)
+                )
+                deleted = cursor.rowcount
+        except sqlite3.Error as exc:
+            logger.warning("清理过期历史指标失败: %s", exc)
+            return 0
+        if deleted:
+            logger.info("清理了 %d 条过期历史指标（保留 %g 天）", deleted, keep_days)
+        return deleted
+
+
+def _downsample_points(
+    points: list[list[Any]], max_points: int
+) -> list[list[Any]]:
+    """把过密的时序点按均匀分桶取均值，控制在 ``max_points`` 以内。"""
+    n = len(points)
+    if n <= max_points or max_points <= 0:
+        return points
+    bucket_size = n / max_points
+    result: list[list[Any]] = []
+    for i in range(max_points):
+        start = int(i * bucket_size)
+        end = int((i + 1) * bucket_size)
+        chunk = points[start:end]
+        if not chunk:
+            continue
+        avg_ts = int(sum(p[0] for p in chunk) / len(chunk))
+        avg_val = round(sum(p[1] for p in chunk) / len(chunk), 2)
+        result.append([avg_ts, avg_val])
+    return result

@@ -18,10 +18,11 @@ Tesla T10 rely entirely on chassis fans for cooling, so the console reads GPU
 temperature, computes a duty cycle from an editable step curve with hysteresis,
 and writes it to the BMC via `ipmitool raw 0x3a 0x01`.
 
-- **Data sources**: GPU temperature from a local DCGM exporter (`:9400`), fan speed
-  from ipmi_exporter (`:9290`), CPU temperature from node_exporter (`:9100`, requires
-  `--collector.hwmon`) — all read directly from the exporters; historical trends go
-  through Prometheus. Falls back to `nvidia-smi` when DCGM is unavailable
+- **Data sources**: GPU temperature directly from dcgm-exporter (`:9400`), fan speed
+  directly from ipmi_exporter (`:9290`), optional CPU temperature directly from
+  node_exporter (`:9100`, requires `--collector.hwmon`) — no Prometheus server required;
+  historical trends are stored locally in SQLite (7-day retention). Falls back to
+  `nvidia-smi` when DCGM is unavailable
 - **Control curve**: piecewise curve + hysteresis band (rising temperature applies
   immediately; falling temperature must leave the hysteresis band before downshift,
   avoiding the "helicopter effect"). Editable in the UI with a **live preview**
@@ -49,7 +50,7 @@ app/
   controller.py    # Control loop (15 s per tick)
   curve.py         # Piecewise curve + hysteresis
   ipmi.py          # raw 0x3a 0x01 command family
-  sensors.py       # DCGM / ipmi_exporter / nvidia-smi / Prometheus readers
+  sensors.py       # dcgm-exporter / ipmi_exporter / node_exporter readers + fallbacks
   safety.py        # Safety guard
   store.py         # SQLite persistence
   runtime.py       # Resource paths (source run = app/ dir; frozen = exe dir)
@@ -97,7 +98,7 @@ python -m unittest discover -s app/tests -t . -v
 | GET | `/api/gpus` / `/api/fans` | GPU / fan lists |
 | GET/PUT | `/api/curve` | Read/write the control curve |
 | POST | `/api/curve/preview` | Curve preview (real algorithm) |
-| GET | `/api/history` | Historical trends (from Prometheus) |
+| GET | `/api/history` | Historical trends (local SQLite, 7-day retention) |
 | GET/PUT | `/api/assignments` | GPU ↔ fan-slot assignments |
 | POST | `/api/mode` | Switch auto / manual / bmc-auto |
 | POST | `/api/manual` | Manually set duty cycle |
@@ -134,9 +135,10 @@ publishes a GitHub Release with all artifacts. See
 
 ## Fan Control Scripts (Legacy CLI)
 
-Interface-free command-line version: monitors CPU temperature and adjusts fan speeds
+Interface-free command-line version: monitors temperature and adjusts fan speeds
 per predefined ranges. Works on Windows and Linux. Fan speed and temperature readings
-are unified through Prometheus while write commands remain per-model, with
+are fetched directly from exporter `/metrics` endpoints (no Prometheus required) while
+write commands remain per-model, with
 multi-server, multi-threading, daily log rotation and optional e-mail alerting
 (off by default).
 
@@ -175,13 +177,16 @@ alert:                      # e-mail alerts (optional, off by default)
   fan_speed_threshold: 10000
   max_failed_attempts: 3
   email: { ... }            # SMTP config, multiple recipients, 1 h anti-spam
-prometheus:
-  base_url: "http://<your-prometheus>:9090"
+exporters:
+  timeout: 10
 servers:
   - type: dell730
     ip: "192.0.2.10"        # example address, replace with yours
     user: root
     password: "your-password"
+    exporters:
+      fan_url: "http://192.0.2.10:9290/metrics"
+      temp_url: "http://192.0.2.10:9100/metrics"
     temperature_ranges:     # temperature range → per-fan percentages
       - { min_temp: 0,  max_temp: 60, fan_speeds: [20, 20, 20, 20, 20, 20] }
       - { min_temp: 61, max_temp: 80, fan_speeds: [25, 25, 25, 25, 25, 25] }

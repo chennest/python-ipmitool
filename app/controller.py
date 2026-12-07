@@ -172,6 +172,7 @@ class FanController:
         #: ``slot → 源的 key``。控制回路按「位」下发，靠这张索引找它属于谁。
         self._slot_owner: dict[str, str] = {}
         self._bindings_configured = False
+        self._tick_count = 0
         self._snapshot = ControllerSnapshot(
             mode=self._mode,
             interval=config.control.interval,
@@ -623,9 +624,45 @@ class FanController:
             elif not self._enabled:
                 logger.debug("控制总开关已关闭，跳过自动调档")
 
-        self._snapshot.last_tick_ts = time.time()
+        now = time.time()
+        self._snapshot.last_tick_ts = now
         self._snapshot.last_tick_duration = time.monotonic() - started
         self._guard.beat(self._heartbeat_note())
+
+        if self._store is not None:
+            self._record_history(now, gpus, fans, self._snapshot.cpu_temps)
+
+    def _record_history(
+        self,
+        ts: float,
+        gpus: list[GPUMetric],
+        fans: dict[str, FanReading],
+        cpu_temps: list[CPUCoreTemperature],
+    ) -> None:
+        """把本轮直连 exporter 读到的温度与转速写入本地 SQLite，供 `/api/history` 查询。"""
+        assert self._store is not None
+        samples: list[tuple[str, str, str, str, float]] = []
+
+        for g in gpus:
+            if g.temperature is not None:
+                label = f"GPU{g.index} {g.short_uuid}"
+                samples.append((f"gpu_temp_{g.uuid}", label, "°C", "left", g.temperature))
+
+        tctl = next((t for t in cpu_temps if t.label == "Tctl"), None)
+        if tctl is None and cpu_temps:
+            tctl = cpu_temps[0]
+        if tctl is not None and tctl.celsius is not None:
+            samples.append(("cpu_temp_tctl", "CPU 温度", "°C", "left", tctl.celsius))
+
+        for slot, reading in fans.items():
+            if reading.rpm is not None:
+                samples.append((f"fan_rpm_{slot}", slot, "RPM", "right", reading.rpm))
+
+        self._store.record_metrics(samples, ts=ts)
+        self._tick_count += 1
+        # 每 240 轮（默认 15s 周期 ≈ 1 小时）顺手清理一次过期历史
+        if self._tick_count % 240 == 0:
+            self._store.prune_metrics()
 
     # ------------------------------------------------------------ 曲线下发
 

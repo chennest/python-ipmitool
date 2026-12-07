@@ -13,8 +13,8 @@
 
 **Server fan control via IPMI: a web-based console that regulates chassis fans by
 GPU temperature (closed-loop curve with hysteresis, FastAPI + Vue3 + SQLite,
-DCGM / ipmi_exporter / Prometheus), plus legacy CPU-temperature fan control
-scripts for Dell PowerEdge servers.**
+direct dcgm-exporter / ipmi_exporter — no Prometheus required), plus legacy
+CPU-temperature fan control scripts for Dell PowerEdge servers.**
 
 本项目包含两部分：
 
@@ -31,9 +31,9 @@ scripts for Dell PowerEdge servers.**
 机箱风扇吹，控制台读取 GPU 温度，按可编辑的分段曲线 + 滞回计算出占空比，
 通过 `ipmitool raw 0x3a 0x01` 写给 BMC。
 
-- **数据采集**：GPU 温度走本地 DCGM exporter（`:9400`），风扇转速走 ipmi_exporter
-  （`:9290`），CPU 温度走 node_exporter（`:9100`，需 `--collector.hwmon`），直连 exporter 读当下值；
-  历史趋势另走 Prometheus。DCGM 不可用时降级 `nvidia-smi` 兜底
+- **数据采集**：GPU 温度直连 dcgm-exporter（`:9400`），风扇转速直连 ipmi_exporter
+  （`:9290`），可选 CPU 温度直连 node_exporter（`:9100`，需 `--collector.hwmon`），
+  不依赖 Prometheus；历史趋势由本地 SQLite 自动保留 7 天。DCGM 不可用时降级 `nvidia-smi` 兜底
 - **控制曲线**：分段折线 + 滞回带（升温立即生效，降温须跌出滞回带才降档，
   避免「直升机效应」）。界面上可编辑曲线并**试算预览**（`/api/curve/preview` 走真实算法）
 - **三种模式**：自动调档（按曲线）/ 手动定速（界面指定占空比）/ BMC 自动档（交还 BMC）
@@ -57,7 +57,7 @@ app/
   controller.py    # 控制回路（15s 一轮）
   curve.py         # 分段曲线 + 滞回
   ipmi.py          # raw 0x3a 0x01 命令族
-  sensors.py       # DCGM / ipmi_exporter / nvidia-smi / Prometheus 读取
+  sensors.py       # dcgm-exporter / ipmi_exporter / node_exporter 直连读取与兜底
   safety.py        # 安全护栏
   store.py         # SQLite 持久化
   config.yaml      # 配置（仅首次运行当种子）
@@ -104,7 +104,7 @@ python -m unittest discover -s app/tests -t . -v
 | GET | `/api/gpus` / `/api/fans` | GPU / 风扇列表 |
 | GET/PUT | `/api/curve` | 读写控制曲线 |
 | POST | `/api/curve/preview` | 曲线试算预览（走真实算法） |
-| GET | `/api/history` | 历史趋势（来自 Prometheus） |
+| GET | `/api/history` | 历史趋势（本地 SQLite 采样，保留 7 天） |
 | GET/PUT | `/api/assignments` | GPU ↔ 风扇位分配关系 |
 | POST | `/api/mode` | 切换 auto / manual / bmc-auto |
 | POST | `/api/manual` | 手动指定占空比 |
@@ -162,8 +162,8 @@ git tag v1.0.0 && git push origin v1.0.0
 
 ## IPMI 风扇脚本（遗留 / Legacy CLI Scripts）
 
-无界面的命令行版本：监控 CPU 温度，按预定义温度区间调整风扇转速，
-Windows / Linux 通用。架构与新控制台一致地「读统一走 Prometheus、写分机型」，
+无界面的命令行版本：监控温度，按预定义温度区间调整风扇转速，
+Windows / Linux 通用。架构与新控制台一致地「读直连 exporter、写分机型」（不依赖 Prometheus），
 支持多服务器、多线程、按天轮转日志与邮件告警（默认关闭）。
 
 ### 兼容服务器
@@ -200,13 +200,16 @@ alert:                      # 邮件告警（可选，默认关闭）
   fan_speed_threshold: 10000
   max_failed_attempts: 3
   email: { ... }            # SMTP 配置，支持多收件人、1 小时防轰炸
-prometheus:
-  base_url: "http://192.0.2.20:30091"
+exporters:
+  timeout: 10
 servers:
   - type: dell730
-    ip: "192.168.71.90"
+    ip: "192.0.2.10"
     user: root
-    password: "123123"
+    password: "your-bmc-password"
+    exporters:
+      fan_url: "http://192.0.2.10:9290/metrics"
+      temp_url: "http://192.0.2.10:9100/metrics"
     temperature_ranges:     # 温度区间 → 各风扇百分比
       - { min_temp: 0,  max_temp: 60, fan_speeds: [20, 20, 20, 20, 20, 20] }
       - { min_temp: 61, max_temp: 80, fan_speeds: [25, 25, 25, 25, 25, 25] }

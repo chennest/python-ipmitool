@@ -120,8 +120,8 @@ cat logs/fancontroller.log.YYYY-MM-DD
 
 ## 添加新服务器型号支持
 
-> **架构原则（2026-09-28 改造后）：「读」统一，「写」分机型。**
-> 风扇转速与温度都由基类从 Prometheus 取（数据源是 ipmi_exporter / DCGM），
+> **架构原则：「读」统一，「写」分机型。**
+> 风扇转速与温度都由基类直接从各 exporter 的 `/metrics` 端点读取（ipmi_exporter / node_exporter / dcgm-exporter），不依赖 Prometheus，
 > 子类只负责实现该机型**特有的「写」命令**。
 
 1. 在 `fanController/` 目录下创建新的控制器类文件（如 `epycd8_controller.py`）
@@ -130,12 +130,12 @@ cat logs/fancontroller.log.YYYY-MM-DD
    - `_get_base_command()`: 生成基础命令前缀（`ip: "local"` 时返回空串）
    - `set_ipmi_manual_mode()` / `set_ipmi_auto_mode()`: 手动/自动模式切换
      （部分机型如 EPYCD8 没有独立的「切手动」命令，写占空比本身就是手动）
-   - `_build_temperature_query()` (**可选**): 换温度源时覆盖它。
-     默认查 **CPU 核心温度**（node_exporter 的 hwmon，按语义标签 `Tctl` 过滤）；
-     EPYCD8 覆盖此方法去查 **GPU 温度**（DCGM），因为它的机箱风扇是给 GPU 散热的
+   - `get_cpu_temperature()` (**可选**): 换温度源时覆盖它。
+     默认直连 `node_exporter` 查 **CPU 核心温度**（hwmon，按语义标签 `Tctl` 过滤）；
+     EPYCD8 覆盖此方法直连 `dcgm-exporter` 查 **GPU 温度**，因为它的机箱风扇是给 GPU 散热的
    - `start_fan_control()` / `run_once()`: 入口方法
-3. **不需要实现 `get_fan_rotational_speed()` 或 `get_cpu_temperature()`**
-   —— 两者都已由基类统一从 Prometheus 获取（原先各机型各写一份 sdr 解析，
+3. **不需要实现 `get_fan_rotational_speed()`**
+   —— 风扇转速已由基类统一直接从 `ipmi_exporter` 获取（原先各机型各写一份 sdr 解析，
    列结构还互不相同）
 4. 在 `fancontroller.py` 与 `fancontroller_once.py` 的 `CONTROLLER_TYPES`
    字典里登记一行：`'新机型名': 新控制器类`
@@ -160,48 +160,35 @@ cat logs/fancontroller.log.YYYY-MM-DD
 - 自动模式 IPMI 命令: `raw 0x30 0x30 0x01 0x01`
 - 设置风扇转速: `raw 0x30 0x30 0x02 0x{fan_index:02x} 0x{percentage:02x}`
 
-### Prometheus 数据源（2026-09-28 改造）
+### Exporter 直连数据源（不依赖 Prometheus）
 
-**「读」全部统一走 Prometheus**，不再由各机型子类执行 `ipmitool sdr`：
+**「读」全部直连各 exporter 的 `/metrics` 端点**，不再依赖 Prometheus，也不再由各机型子类执行 `ipmitool sdr`：
 
 ```yaml
-prometheus:
-  base_url: "http://192.0.2.20:30091"
+exporters:
   timeout: 10
 
 servers:
   - type: epycd8
-    prometheus:                          # per-server 覆盖（多机场景必需）
-      fan_instance:  "192.0.2.10:9290"  # 风扇转速 ← ipmi_exporter
-      temp_instance: "192.0.2.10:9100"  # CPU 温度  ← node_exporter
-      gpu_instance:  "192.0.2.10:9400"  # GPU 温度  ← DCGM exporter
+    exporters:                                      # per-server 覆盖（直连两个 exporter）
+      fan_url:  "http://127.0.0.1:9290/metrics"     # 风扇转速 ← ipmi_exporter
+      gpu_url:  "http://127.0.0.1:9400/metrics"     # GPU 温度 ← dcgm-exporter
 ```
 
-| 数据 | 指标 | instance（实测示例） |
-|------|------|----------------------|
-| 风扇转速 | `ipmi_fan_speed_rpm{name="FRNT_FAN1"}` | `192.0.2.10:9290` |
-| CPU 温度 | `node_hwmon_temp_celsius`（按语义标签 `label="Tctl"` 过滤） | `192.0.2.10:9100` |
-| GPU 温度 | `DCGM_FI_DEV_GPU_TEMP` | `192.0.2.10:9400` |
-
-⚠️ **三个 instance 对应三个不同的 exporter，混用会直接查不到数据。** 配置项
-分别为 `fan_instance` / `temp_instance` / `gpu_instance`（笼统的 `instance` 仍
-作兜底）。
-
-⚠️ **拿到的是上一次 scrape 的快照，不是实时值。** pve 各 target 的
-`scrape_interval` 实测为 **30s**，也就是温度最多滞后 30 秒 —— 对控速决策是明显
-滞后，**建议把这些 target 的抓取间隔调小**（node_exporter 采集很轻，10s 毫无压力）。
-
-⚠️ Prometheus 不可用时读不到任何数据（本地 in-band 的 ipmitool 反而不依赖它）。
-调用方已做空值保护，但排查时先查 Prometheus 连通性。
+| 数据 | 指标 | exporter 地址示例 |
+|------|------|-------------------|
+| 风扇转速 | `ipmi_fan_speed_rpm{name="FRNT_FAN1"}` | `http://192.0.2.10:9290/metrics` |
+| CPU 温度 | `node_hwmon_temp_celsius`（按语义标签 `label="Tctl"` 过滤） | `http://192.0.2.10:9100/metrics` |
+| GPU 温度 | `DCGM_FI_DEV_GPU_TEMP` | `http://192.0.2.10:9400/metrics` |
 
 > 补充：CPU 温度走 `node_exporter --collector.hwmon`，它读的就是内核 hwmon
 > （`/sys/class/hwmon/`），与直接读 sysfs 是同一份数据。注意 hwmon 里 k10temp
 > 的 chip 名是 PCI 路径形式（`pci0000:00_0000:00:18_3`）而非可读的 `k10temp`，
-> 所以查询用 `node_hwmon_sensor_label{label="Tctl"}` 做语义过滤，别硬编码 chip 名。
+> 所以解析时用 `node_hwmon_sensor_label{label="Tctl"}` 做语义过滤，别硬编码 chip 名。
 
 ### 依赖项
 - **PyYAML**: 用于解析 YAML 配置文件
-- 其他功能仅依赖 Python 标准库（Prometheus 查询用 `urllib` 实现，无需 `requests`）
+- 其他功能仅依赖 Python 标准库（exporter 拉取用 `urllib` 实现，无需 `requests`）
 
 ## 兼容的服务器型号
 
@@ -231,9 +218,9 @@ servers:
 | `controller.py` | 控制回路（默认 15s 一轮，可配） |
 | `curve.py` | 分段曲线 + 滞回（升温立即生效，降温须跌出滞回带） |
 | `ipmi.py` | `raw 0x3a 0x01` 命令族与占空比编码 |
-| `sensors.py` | DCGM / ipmi_exporter / node_exporter / nvidia-smi 兜底 / Prometheus 历史 |
+| `sensors.py` | DCGM / ipmi_exporter / node_exporter 直连读取与兜底（nvidia-smi / ipmitool / sensors） |
 | `safety.py` | 安全护栏（退出回退 BMC 自动档 + atexit + 心跳） |
-| `store.py` | SQLite（`data/fan-console.db`，唯一权威数据源） |
+| `store.py` | SQLite（`data/fan-console.db`，唯一权威数据源，含 7 天本地趋势历史） |
 | `config.py` | pydantic 配置模型；`load_config` 缺文件时优雅降级为默认值 |
 | `runtime.py` | **资源定位中枢**：源码运行根 = `app/` 包目录；PyInstaller 冻结运行根 = exe 所在目录。config / DB / static / heartbeat 四处路径全部从这里取——**改路径相关代码时只动这里，别在各自模块里再写 `__file__` 推导** |
 
@@ -274,7 +261,6 @@ servers:
 | 风扇转速 | ipmi_exporter | <https://github.com/prometheus-community/ipmi_exporter> | `ipmi_fan_speed_rpm` | 9290 |
 | CPU 温度 | node_exporter | <https://github.com/prometheus/prometheus/tree/master/node_exporter> | `node_hwmon_temp_celsius`（`label="Tctl"`；启动必须带 `--collector.hwmon`） | 9100 |
 
-端点在 `app/config.yaml` 的 `sources.*_endpoint`（实时读数）与 `prometheus_*_instance`
-（仅 `/api/history` 用）可配；DCGM 不可用时 `sensors.py` 降级 `nvidia-smi` 兜底。
+端点在 `app/config.yaml` 的 `sources.*_endpoint` 可配（全部直连 exporter，不依赖 Prometheus，历史趋势由本地 SQLite 自动保留 7 天）；DCGM 不可用时 `sensors.py` 降级 `nvidia-smi` 兜底。
 ipmi_exporter in-band 读 `/dev/ipmi0` 需要 root。安装/自检详见 [`DEPLOY.md`](./DEPLOY.md) 2.1 节。
 

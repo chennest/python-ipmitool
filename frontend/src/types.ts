@@ -186,12 +186,11 @@ export interface HistorySeriesItem {
  * 一次请求把图上所有曲线都取回来 —— 按指标分开请求会让前端发好几次 HTTP，
  * 还得自己对齐时间轴，没有必要。
  *
- * 数据由后端代理 Prometheus 的 `query_range` 得到，浏览器不直连 Prometheus
- * （避免跨域，也别把地址暴露出去）。
+ * 数据由后端本地 SQLite 采样记录查询得到（直连 exporter 采集，不依赖 Prometheus）。
  */
 export interface HistoryResponse {
   minutes: number
   series: HistorySeriesItem[]
-  /** 后端附带的说明（比如未配置 Prometheus 时），有值就直接显示在标题下 */
+  /** 后端附带的说明（比如刚启动尚无历史样本时），有值就直接显示在标题下 */
   note?: string
 }
