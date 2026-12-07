@@ -43,9 +43,20 @@ export const api = {
       method: 'POST',
     }),
 
-  /** 历史趋势：从后端本地 SQLite 采样记录一次拿回全部曲线 */
-  history: (minutes = 30) =>
-    request<HistoryResponse>(`/api/history?minutes=${minutes}`),
+  /** 历史趋势：从后端本地 SQLite 采样记录一次拿回全部曲线（支持最近 N 分钟或自定义 start/end） */
+  history: (params: number | { minutes?: number; start?: number; end?: number } = 30) => {
+    if (typeof params === 'number') {
+      return request<HistoryResponse>(`/api/history?minutes=${params}`)
+    }
+    const qs = new URLSearchParams()
+    if (params.start !== undefined && params.end !== undefined) {
+      qs.set('start', String(params.start))
+      qs.set('end', String(params.end))
+    } else {
+      qs.set('minutes', String(params.minutes ?? 30))
+    }
+    return request<HistoryResponse>(`/api/history?${qs.toString()}`)
+  },
 
   /**
    * 更新「散热源 → 风扇位」的分配（GPU 为主体，它挑自己的风扇接口）。

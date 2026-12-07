@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api'
 import TrendChart from './TrendChart.vue'
 import { CHART } from '../theme'
@@ -23,14 +23,58 @@ const RANGES = [
   { label: '30 分钟', minutes: 30 },
   { label: '1 小时', minutes: 60 },
   { label: '3 小时', minutes: 180 },
+  { label: '1 天', minutes: 1440 },
+  { label: '7 天', minutes: 10080 },
 ]
 const minutes = ref(30)
+const customMode = ref(false)
+const customStart = ref('')
+const customEnd = ref('')
+
+function formatDatetimeLocal(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  )
+}
+
+function selectPreset(m: number) {
+  customMode.value = false
+  minutes.value = m
+  void load()
+}
+
+function enableCustom() {
+  if (!customStart.value || !customEnd.value) {
+    const now = new Date()
+    const start = new Date(now.getTime() - 60 * 60 * 1000)
+    customStart.value = formatDatetimeLocal(start)
+    customEnd.value = formatDatetimeLocal(now)
+  }
+  customMode.value = true
+  void load()
+}
 
 async function load() {
   loading.value = true
   error.value = null
   try {
-    data.value = await api.history(minutes.value)
+    if (customMode.value) {
+      const startMs = Date.parse(customStart.value)
+      const endMs = Date.parse(customEnd.value)
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+        error.value = '请选择有效的起止时间'
+        return
+      }
+      if (startMs >= endMs) {
+        error.value = '开始时间必须早于结束时间'
+        return
+      }
+      data.value = await api.history({ start: startMs, end: endMs })
+    } else {
+      data.value = await api.history(minutes.value)
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -46,16 +90,17 @@ const rpmSeries = computed(() => data.value?.series.filter((s) => s.unit === 'RP
 
 const subtitle = computed(() => {
   if (data.value?.note) return data.value.note
-  return '本地直连 exporter 采集记录'
+  if (customMode.value) return '自定义时间段 · 本地直连 exporter 采集记录（保留 7 天）'
+  return '本地直连 exporter 采集记录（保留 7 天）'
 })
-
-watch(minutes, load)
 
 let timer: number | null = null
 onMounted(() => {
   void load()
-  // 本地采集按控制周期持续落库，前端 30s 刷新一次趋势图
-  timer = window.setInterval(() => void load(), 30_000)
+  // 快捷时间窗口每 30s 自动刷新；自定义固定时间段不自动轮询
+  timer = window.setInterval(() => {
+    if (!customMode.value) void load()
+  }, 30_000)
 })
 onBeforeUnmount(() => {
   if (timer !== null) clearInterval(timer)
@@ -75,21 +120,62 @@ onBeforeUnmount(() => {
       <p v-else-if="error" class="text-[11px] font-medium text-red-600">{{ error }}</p>
 
       <!-- segmented control -->
-      <div class="flex rounded-lg bg-zinc-100 p-0.5">
+      <div class="flex flex-wrap rounded-lg bg-zinc-100 p-0.5">
         <button
           v-for="r in RANGES"
           :key="r.minutes"
           class="rounded-md px-2.5 py-1 text-xs font-medium transition"
           :class="
-            minutes === r.minutes
+            !customMode && minutes === r.minutes
               ? 'bg-white text-zinc-900 shadow-sm'
               : 'text-zinc-500 hover:text-zinc-900'
           "
-          @click="minutes = r.minutes"
+          @click="selectPreset(r.minutes)"
         >
           {{ r.label }}
         </button>
+        <button
+          class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+          :class="
+            customMode
+              ? 'bg-white text-zinc-900 shadow-sm'
+              : 'text-zinc-500 hover:text-zinc-900'
+          "
+          @click="enableCustom"
+        >
+          自定义
+        </button>
       </div>
+    </div>
+
+    <!-- 自定义起止时间条 -->
+    <div
+      v-if="customMode"
+      class="flex flex-wrap items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-4 py-2 text-xs"
+    >
+      <label class="flex items-center gap-1.5 text-zinc-500">
+        <span>开始</span>
+        <input
+          v-model="customStart"
+          type="datetime-local"
+          class="h-7 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-800 tnum focus:border-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+        />
+      </label>
+      <span class="text-zinc-300">→</span>
+      <label class="flex items-center gap-1.5 text-zinc-500">
+        <span>结束</span>
+        <input
+          v-model="customEnd"
+          type="datetime-local"
+          class="h-7 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-800 tnum focus:border-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+        />
+      </label>
+      <button
+        class="h-7 rounded-md bg-zinc-900 px-3 text-xs font-medium text-white transition hover:bg-zinc-800"
+        @click="load"
+      >
+        查询
+      </button>
     </div>
 
     <div class="grid gap-3 p-3 xl:grid-cols-2">

@@ -841,6 +841,21 @@ class TestLocalHistoryStore(unittest.TestCase):
         self.assertEqual(by_key["gpu_temp_GPU-aaa"]["points"][1][1], 58.0)
         self.assertEqual(by_key["fan_rpm_FRNT_FAN1"]["axis"], "right")
 
+    def test_query_metrics_custom_time_range(self) -> None:
+        import time
+
+        store = self._make_store()
+        now = time.time()
+        store.record_metrics([("gpu_temp_0", "GPU0", "°C", "left", 41.0)], ts=now - 7200)
+        store.record_metrics([("gpu_temp_0", "GPU0", "°C", "left", 55.0)], ts=now - 3600)
+        store.record_metrics([("gpu_temp_0", "GPU0", "°C", "left", 63.0)], ts=now - 60)
+
+        # 只查 [now - 4000, now - 1000] 区间，应只命中 55.0 这条
+        series = store.query_metrics(start_ts=now - 4000, end_ts=now - 1000)
+        self.assertEqual(len(series), 1)
+        self.assertEqual(len(series[0]["points"]), 1)
+        self.assertEqual(series[0]["points"][0][1], 55.0)
+
     def test_downsample_caps_point_count(self) -> None:
         import time
 

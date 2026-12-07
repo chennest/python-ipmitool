@@ -267,12 +267,21 @@ async def patch_settings(
 @router.get("/history", summary="历史趋势（本地 SQLite 采样记录）")
 async def history(
     request: Request,
-    minutes: int = Query(default=30, ge=5, le=1440, description="回溯时长（分钟）"),
+    minutes: int = Query(
+        default=30, ge=5, le=10080, description="回溯时长（分钟，最多 7 天 = 10080）"
+    ),
+    start: float | None = Query(
+        default=None, description="自定义开始时间（Unix 秒或毫秒，需与 end 同时传入）"
+    ),
+    end: float | None = Query(
+        default=None, description="自定义结束时间（Unix 秒或毫秒，需与 start 同时传入）"
+    ),
 ) -> dict[str, Any]:
     """历史曲线。
 
     直接从本地 SQLite 读取控制回路直连 exporter 采集到的历史样本，
-    完全不依赖外部 Prometheus 服务。
+    完全不依赖外部 Prometheus 服务。支持按最近 ``minutes`` 查询，
+    也支持传入 ``start`` 和 ``end`` 查询自定义时间段。
     """
     store = getattr(request.app.state, "store", None)
     if store is None:
@@ -282,12 +291,30 @@ async def history(
             "note": "持久化存储未初始化，暂无历史趋势数据",
         }
 
-    series = await asyncio.to_thread(store.query_metrics, minutes)
+    start_ts: float | None = None
+    end_ts: float | None = None
+    if start is not None or end is not None:
+        if start is None or end is None:
+            raise HTTPException(status_code=400, detail="自定义时间查询必须同时提供 start 和 end")
+        # 兼容毫秒时间戳（JS Date.getTime()）与秒时间戳
+        start_ts = start / 1000.0 if start > 1e11 else start
+        end_ts = end / 1000.0 if end > 1e11 else end
+        if start_ts >= end_ts:
+            raise HTTPException(status_code=400, detail="开始时间必须早于结束时间")
+
+    series = await asyncio.to_thread(
+        store.query_metrics, minutes, 400, start_ts, end_ts
+    )
     if not series:
+        note = (
+            "该时间段内暂无历史数据（仅保留最近 7 天采集记录）"
+            if start_ts is not None
+            else "暂无历史数据（控制回路采集后自动记录）"
+        )
         return {
             "minutes": minutes,
             "series": [],
-            "note": "暂无历史数据（控制回路采集后自动记录）",
+            "note": note,
         }
     return {"minutes": minutes, "series": series}
 

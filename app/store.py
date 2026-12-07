@@ -299,16 +299,25 @@ class Store:
         self,
         minutes: int = 30,
         max_points: int = 400,
+        start_ts: float | None = None,
+        end_ts: float | None = None,
     ) -> list[dict[str, Any]]:
-        """查询最近 ``minutes`` 分钟的历史曲线（返回格式与前端 HistorySeriesItem 一致）。"""
-        cutoff = time.time() - minutes * 60
+        """查询历史曲线（支持最近 ``minutes`` 分钟，或 ``start_ts``~``end_ts`` 自定义区间）。"""
         try:
             with self._conn() as conn:
-                rows = conn.execute(
-                    "SELECT ts, series_key, label, unit, axis, value "
-                    "FROM metric_samples WHERE ts >= ? ORDER BY ts ASC",
-                    (cutoff,),
-                ).fetchall()
+                if start_ts is not None and end_ts is not None:
+                    rows = conn.execute(
+                        "SELECT ts, series_key, label, unit, axis, value "
+                        "FROM metric_samples WHERE ts >= ? AND ts <= ? ORDER BY ts ASC",
+                        (start_ts, end_ts),
+                    ).fetchall()
+                else:
+                    cutoff = time.time() - minutes * 60
+                    rows = conn.execute(
+                        "SELECT ts, series_key, label, unit, axis, value "
+                        "FROM metric_samples WHERE ts >= ? ORDER BY ts ASC",
+                        (cutoff,),
+                    ).fetchall()
         except sqlite3.Error as exc:
             logger.warning("读取历史指标失败: %s", exc)
             return []
