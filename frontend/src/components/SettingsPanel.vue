@@ -46,6 +46,11 @@ function syncFromProps(s: RuntimeSettings | null) {
   }
 }
 
+const dirty = ref(false)
+function touch() {
+  dirty.value = true
+}
+
 // ⚠️ 只在没有未保存修改（dirty）时跟随快照同步 —— 用户编辑中不被
 // 2 秒一次的推送冲掉；但外部变化（顶栏切模式 / 别处改设置）必须反映
 // 进来，否则设置页显示旧值、用户一点保存就把旧值写回去覆盖外部操作
@@ -57,11 +62,6 @@ watch(
   },
   { immediate: true },
 )
-
-const dirty = ref(false)
-function touch() {
-  dirty.value = true
-}
 
 /** 曲线编辑器回报的合法性 —— 有硬错误就别让用户点保存（点了也是 400） */
 const curveValid = ref(true)

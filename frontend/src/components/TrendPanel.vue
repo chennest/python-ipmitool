@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
 
     <div class="grid gap-3 p-3 xl:grid-cols-2">
       <!-- 温度 -->
-      <div class="rounded-lg border border-zinc-100 p-2">
+      <div class="min-w-0 rounded-lg border border-zinc-100 p-2">
         <div class="flex items-baseline gap-2 px-1 pb-1">
           <h3 class="text-xs font-semibold text-zinc-900">温度</h3>
           <span class="text-[11px] text-zinc-400">GPU 核心温度 + CPU Tctl</span>
@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 转速 -->
-      <div class="rounded-lg border border-zinc-100 p-2">
+      <div class="min-w-0 rounded-lg border border-zinc-100 p-2">
         <div class="flex items-baseline gap-2 px-1 pb-1">
           <h3 class="text-xs font-semibold text-zinc-900">转速</h3>
           <span class="text-[11px] text-zinc-400">

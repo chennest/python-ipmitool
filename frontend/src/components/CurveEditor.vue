@@ -275,7 +275,8 @@ const option = computed(() => {
       lineStyle: { color: '#0ea5e9', type: 'dotted', width: 1 },
       label: {
         formatter: `${w.uuid} ${w.temp.toFixed(0)}°C`,
-        position: 'start',
+        position: 'insideStartTop',
+        distance: 4,
         fontSize: 10,
         color: '#0ea5e9',
       },

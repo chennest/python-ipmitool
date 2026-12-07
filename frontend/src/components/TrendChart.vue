@@ -32,8 +32,9 @@ const option = computed(() => {
 
   return {
     ...chartBase,
-    grid: { left: 46, right: 14, top: 28, bottom: 22 },
-    legend: chartBase.legend,
+    // 顶部留足空间：top 0~16 放图例，26~38 放 Y 轴单位（°C / RPM），避免两者重叠
+    grid: { left: 48, right: 14, top: 46, bottom: 22 },
+    legend: { ...chartBase.legend, top: 0, left: 0, type: 'scroll' as const },
     tooltip: chartBase.tooltip,
     xAxis: {
       type: 'time',
@@ -44,6 +45,7 @@ const option = computed(() => {
     yAxis: {
       type: 'value',
       name: props.unit,
+      nameGap: 8,
       nameTextStyle: { fontSize: 11, color: CHART.textFaint },
       // 不从 0 起 —— 温度常年 45~60°C，从 0 起会被压成一条直线，白白浪费高度
       scale: true,

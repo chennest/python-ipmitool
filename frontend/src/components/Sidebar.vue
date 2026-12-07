@@ -26,7 +26,7 @@ const NAV: { key: PageKey; label: string; hint: string }[] = [
 
 <template>
   <aside
-    class="flex shrink-0 flex-row items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 md:w-56 md:flex-col md:items-stretch md:gap-0 md:border-b-0 md:border-r md:py-4"
+    class="flex shrink-0 flex-row items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 md:sticky md:top-0 md:h-screen md:w-56 md:flex-col md:items-stretch md:gap-0 md:border-b-0 md:border-r md:py-4"
   >
     <!-- 品牌区 -->
     <div class="mr-auto flex items-center gap-2.5 md:mb-6 md:mr-0 md:px-3">
@@ -50,7 +50,7 @@ const NAV: { key: PageKey; label: string; hint: string }[] = [
       <button
         v-for="item in NAV"
         :key="item.key"
-        class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition"
+        class="flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] font-medium transition"
         :class="
           page === item.key
             ? 'bg-zinc-100 text-zinc-900'
