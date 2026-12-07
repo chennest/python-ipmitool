@@ -188,7 +188,12 @@ onBeforeUnmount(() => {
             {{ tempSeries.length }} 路
           </span>
         </div>
-        <TrendChart :series="tempSeries" unit="°C" :palette="CHART.tempSeries" />
+        <TrendChart
+          :series="tempSeries"
+          unit="°C"
+          :palette="CHART.tempSeries"
+          group="trend-sync"
+        />
       </div>
 
       <!-- 转速 -->
@@ -202,7 +207,12 @@ onBeforeUnmount(() => {
             {{ rpmSeries.length }} 路
           </span>
         </div>
-        <TrendChart :series="rpmSeries" unit="RPM" :palette="CHART.rpmSeries" />
+        <TrendChart
+          :series="rpmSeries"
+          unit="RPM"
+          :palette="CHART.rpmSeries"
+          group="trend-sync"
+        />
       </div>
     </div>
   </section>

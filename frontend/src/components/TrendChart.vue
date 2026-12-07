@@ -19,10 +19,12 @@ const props = defineProps<{
   palette: readonly string[]
   /** 高度类，默认 h-60 */
   height?: string
+  /** ECharts 联动分组名（同组图表同步标线与 tooltip） */
+  group?: string
 }>()
 
 const el = ref<HTMLElement | null>(null)
-const chart = useChart(el)
+const chart = useChart(el, props.group)
 
 const option = computed(() => {
   const data = props.series
@@ -35,7 +37,7 @@ const option = computed(() => {
     // 顶部留足空间：top 0~16 放图例，26~38 放 Y 轴单位（°C / RPM），避免两者重叠
     grid: { left: 48, right: 14, top: 46, bottom: 22 },
     legend: { ...chartBase.legend, top: 0, left: 0, type: 'scroll' as const },
-    tooltip: chartBase.tooltip,
+    tooltip: { ...chartBase.tooltip, confine: true },
     xAxis: {
       type: 'time',
       axisLabel: { ...chartBase.axisLabel, hideOverlap: true },
